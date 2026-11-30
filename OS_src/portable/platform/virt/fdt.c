@@ -106,7 +106,7 @@ static bool memory_ranges(struct boot_ranges *ram, const unsigned char *reg, siz
     return true;
 }
 
-static bool read_tree(struct boot_info *info, struct cursor c,
+static bool read_tree(struct boot_ranges *ram, struct boot_ranges *reserved, struct cursor c,
                       const unsigned char *strings, size_t strings_size)
 {
     unsigned int depth = 0, address_cells = 0, size_cells = 0;
@@ -141,7 +141,7 @@ static bool read_tree(struct boot_info *info, struct cursor c,
                     /* This reader supports the header reservation block only. */
                     return false;
                 }
-                memory_node = node_is(name, length, "memory");
+                memory_node = ram != NULL && node_is(name, length, "memory");
                 memory_type = false;
                 memory_disabled = false;
                 status_seen = false;
@@ -153,7 +153,7 @@ static bool read_tree(struct boot_info *info, struct cursor c,
                 return false;
             }
             if (depth == 2 && memory_node &&
-                (!memory_type || !memory_ranges(memory_disabled ? &info->reserved : &info->ram,
+                (!memory_type || !memory_ranges(memory_disabled ? reserved : ram,
                                                  reg, reg_size, address_cells, size_cells))) {
                 return false;
             }
@@ -177,9 +177,9 @@ static bool read_tree(struct boot_info *info, struct cursor c,
                 if (root_has_children) {
                     return false;
                 }
-                if (string_is(name, key_length, "#address-cells")) {
+                if (ram != NULL && string_is(name, key_length, "#address-cells")) {
                     cells = &address_cells;
-                } else if (string_is(name, key_length, "#size-cells")) {
+                } else if (ram != NULL && string_is(name, key_length, "#size-cells")) {
                     cells = &size_cells;
                 }
                 if (cells != NULL) {
@@ -210,7 +210,7 @@ static bool read_tree(struct boot_info *info, struct cursor c,
                 }
             }
         } else if (token == FDT_END) {
-            return root_seen && depth == 0 && c.next == c.end && info->ram.count != 0;
+            return root_seen && depth == 0 && c.next == c.end && (ram == NULL || ram->count != 0);
         } else if (token != FDT_NOP) {
             return false;
         }
@@ -235,10 +235,10 @@ static bool read_reservations(struct boot_ranges *reserved, const unsigned char 
     return false;
 }
 
-bool virt_fdt_read(struct boot_info *info, const unsigned char *blob,
-                   size_t accessible, uint64_t physical)
+static bool decode_fdt(struct boot_ranges *ram, struct boot_ranges *reserved,
+                       const unsigned char *blob, size_t accessible, size_t *decoded_bytes)
 {
-    if (accessible < FDT_HEADER_SIZE || big32(blob) != UINT32_C(0xd00dfeed)) {
+    if (!blob || accessible < FDT_HEADER_SIZE || big32(blob) != UINT32_C(0xd00dfeed)) {
         return false;
     }
     const size_t total = big32(blob + 4);
@@ -255,8 +255,25 @@ bool virt_fdt_read(struct boot_info *info, const unsigned char *blob,
         strings < structure + structure_size || strings > total || strings_size > total - strings) {
         return false;
     }
-    return read_reservations(&info->reserved, blob + reserve, structure - reserve) &&
-           read_tree(info, (struct cursor){blob + structure, blob + structure + structure_size},
-                     blob + strings, strings_size) &&
-           boot_range_add_size(&info->live, physical, total);
+    if (!read_reservations(reserved, blob + reserve, structure - reserve) ||
+        !read_tree(ram, reserved, (struct cursor){blob + structure, blob + structure + structure_size},
+                   blob + strings, strings_size)) {
+        return false;
+    }
+    *decoded_bytes = total;
+    return true;
+}
+
+bool virt_fdt_read(struct boot_info *info, const unsigned char *blob,
+                   size_t accessible, uint64_t physical)
+{
+    size_t length;
+    return decode_fdt(&info->ram, &info->reserved, blob, accessible, &length) &&
+           boot_range_add_size(&info->live, physical, length);
+}
+
+bool virt_fdt_reservations(struct boot_ranges *reserved, const unsigned char *blob, size_t bytes)
+{
+    size_t length;
+    return decode_fdt(NULL, reserved, blob, bytes, &length) && length == bytes;
 }

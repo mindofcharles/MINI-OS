@@ -14,11 +14,11 @@ PREFIX = "MINI_OS_PORTABLE: "
 PC_DISK_PREFIX = "MINI_OS_PC_DISK: "
 TERMINAL_PREFIXES = tuple(prefix.encode() for prefix in (
     PREFIX + "boot OK", PREFIX + "boot failed:", PREFIX + "x86_64 exception ",
-    PREFIX + "aarch64 exception ", PC_DISK_PREFIX + "failed: ",
+    PREFIX + "aarch64 exception ", PC_DISK_PREFIX + "failed: ", "MINI_OS_ARM_UEFI: failed: ",
 ))
 
 
-def qemu_command(args: argparse.Namespace, memory: str = "32M") -> list[str]:
+def qemu_command(args: argparse.Namespace, memory: str = "32M", *, preload_arm: bool = True) -> list[str]:
     command = [
         args.qemu, "-accel", "tcg", "-m", memory, "-smp", "1", "-display", "none",
         "-serial", "stdio", "-monitor", "none", "-nic", "none", "-no-reboot", "-no-shutdown",
@@ -34,8 +34,9 @@ def qemu_command(args: argparse.Namespace, memory: str = "32M") -> list[str]:
     else:
         command += [
             "-M", "virt-11.1,secure=off,virtualization=off", "-cpu", "cortex-a57",
-            "-device", f"loader,file={args.kernel},cpu-num=0",
         ]
+        if preload_arm:
+            command += ["-device", f"loader,file={args.kernel},cpu-num=0"]
     return command
 
 
@@ -90,11 +91,13 @@ def symbols(nm: str, kernel: str) -> dict[str, int]:
     return result
 
 
-def verify(args: argparse.Namespace, lines: list[str]) -> None:
+def verify(args: argparse.Namespace, lines: list[str], *, entry: str | None = None,
+           spans: list[tuple[int, int]] | None = None) -> None:
     names = symbols(args.nm, args.kernel)
     start, end = names["__image_start"], names["__image_end"]
     x86 = args.arch == "x86_64"
-    entry = "x86_64 PC entry" if x86 else "aarch64 virt entry"
+    if entry is None:
+        entry = "x86_64 PC entry" if x86 else "aarch64 virt entry"
     expected_start, limit = (0x200000, 0x400000) if x86 else (0x40200000, 0x40400000)
     if start != expected_start or not start < end <= limit:
         raise RuntimeError("unexpected loaded ELF bounds")
@@ -109,23 +112,26 @@ def verify(args: argparse.Namespace, lines: list[str]) -> None:
     expected_prefix = [entry, "C entry OK", "memory handoff OK"]
     if logs[:3] != expected_prefix:
         raise RuntimeError("missing or out-of-order startup diagnostics")
-    spans = [(0x100000, start), (end, 0x1FE0000)] if x86 else [(0x40100000, start), (end, 0x42000000)]
+    if spans is None:
+        spans = ([(0x100000, start), (end, 0x1FE0000)] if x86
+                 else [(0x40100000, start), (end, 0x42000000)])
     ranges = [f"usable {begin:#018x} {finish:#018x}" for begin, finish in spans]
-    if logs[3:5] != ranges:
+    if logs[3:3 + len(ranges)] != ranges:
         raise RuntimeError("usable ranges do not match firmware RAM minus the startup reservations")
+    result = logs[3 + len(ranges):]
 
     if not args.fault:
-        if logs[5:] != ["boot OK"]:
+        if result != ["boot OK"]:
             raise RuntimeError("missing normal boot completion or unexpected exception")
         return
 
-    if logs[5:6] != ["BSS clear OK"]:
+    if result[:1] != ["BSS clear OK"]:
         raise RuntimeError("missing proof that startup cleared a nonzero BSS sample")
     pc = names["arch_test_exception"]
     trap = ("x86_64 exception vector=0x0000000000000006 error=0x0000000000000000 "
             if x86 else "aarch64 exception ec=0x000000000000003c "
             "syndrome=0x00000000f2000042 slot=0x0000000000000004 ")
-    if logs[6:] != ["exception test", trap + f"pc={pc:#018x}"]:
+    if result[1:] != ["exception test", trap + f"pc={pc:#018x}"]:
         raise RuntimeError("controlled exception did not report the expected cause and PC")
 
 

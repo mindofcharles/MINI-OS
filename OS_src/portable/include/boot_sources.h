@@ -10,4 +10,8 @@ bool pc_e820_read(struct boot_info *info, const unsigned char *entries,
 bool virt_fdt_read(struct boot_info *info, const unsigned char *blob,
                    size_t accessible, uint64_t physical);
 
+/* For an explicit handoff, the loader's map owns RAM discovery. Validate the
+ * exact DTB extent and add only explicit firmware reservations. */
+bool virt_fdt_reservations(struct boot_ranges *reserved, const unsigned char *blob, size_t bytes);
+
 #endif

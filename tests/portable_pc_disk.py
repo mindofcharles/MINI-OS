@@ -69,7 +69,7 @@ def check_packer(args: argparse.Namespace, tmp: Path) -> None:
         image = tmp / (name + ".img")
         source.write_bytes(data)
         result = subprocess.run(
-            [sys.executable, str(PACKER), str(args.bootstrap), str(source), str(image),
+            [sys.executable, "-B", str(PACKER), str(args.bootstrap), str(source), str(image),
              "--base", "0x200000", "--limit", "0x400000"],
             capture_output=True, text=True, timeout=8,
         )

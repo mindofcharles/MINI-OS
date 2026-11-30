@@ -251,6 +251,14 @@ static void test_fdt(void)
     bad = good;
     write_be64(bad.blob + bad.reg, UINT64_MAX - 32);
     CHECK(!fdt_valid(&bad, bad.used, 0x40000000));
+    /* With a supplied map, only the DTB's explicit reservations are relevant.
+     * Neither even a bad /memory reg nor a disabled node changes this list. */
+    struct boot_ranges reservations = {0};
+    CHECK(virt_fdt_reservations(&reservations, bad.blob, bad.used));
+    CHECK(reservations.count == 1 && span(&reservations, 0, 0x40101000, 0x40102000));
+    CHECK(!virt_fdt_reservations(&reservations, good.blob, good.used + 1));
+    bad = make_fdt(true, false);
+    CHECK(!virt_fdt_reservations(&reservations, bad.blob, bad.used));
     bad = good;
     write_be32(bad.blob + bad.structure_end - 4, 4);
     CHECK(!fdt_valid(&bad, bad.used, 0x40000000));
