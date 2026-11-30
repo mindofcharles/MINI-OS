@@ -21,6 +21,12 @@ X86_LIMIT := 0x00400000
 ARM_BASE := 0x40200000
 ARM_LIMIT := 0x40400000
 X86_BOOT := $(X86_DIR)/boot-sector.bin
+PC_SRC := $(SRC)/platform/pc
+X86_DISK_BOOT := $(X86_DIR)/disk-bootstrap.bin
+X86_DISK := $(X86_DIR)/kernel.img
+X86_FAULT_DISK := $(X86_DIR)/fault.img
+PC_DISK_LAYOUT := $(PC_SRC)/disk_layout.def
+PC_DISK_PACKER := tools/mk_portable_pc_disk.py
 
 KERNEL_FLAGS := -std=c17 -ffreestanding -fno-pic -fno-stack-protector -mgeneral-regs-only \
                 -O2 -Wall -Wextra -Werror -pedantic-errors -I$(SRC)/include
@@ -39,11 +45,13 @@ X86_FAULT_ENTRY := $(X86_DIR)/arch/x86_64/entry-fault.o
 ARM_FAULT_ENTRY := $(ARM_DIR)/arch/aarch64/entry-fault.o
 FAULT_BSS_FLAG := -DPORTABLE_TEST_BSS=0xa5a5a5a5
 TEST_RUNNER := tests/portable_boot.py
+PC_DISK_TEST := tests/portable_pc_disk.py
 
-.PHONY: all x86_64 aarch64 run-x86_64 run-aarch64 test test-qemu test-host
+.PHONY: all x86_64 aarch64 x86_64-disk run-x86_64 run-aarch64 run-x86_64-disk test test-qemu test-host test-disk-qemu
 all: x86_64 aarch64
 x86_64: $(X86_DIR)/kernel.elf $(X86_BOOT)
 aarch64: $(ARM_DIR)/kernel.elf
+x86_64-disk: $(X86_DISK)
 
 $(X86_DIR)/%.o: $(SRC)/%.c $(RULES)
 	@mkdir -p $(dir $@)
@@ -61,9 +69,16 @@ $(ARM_DIR)/core/kernel-fault.o: $(SRC)/core/kernel.c $(RULES)
 	@mkdir -p $(dir $@)
 	$(CLANG) $(ARM_FLAGS) -DPORTABLE_TEST_EXCEPTION $(FAULT_BSS_FLAG) -MMD -MP -c $< -o $@
 
-$(X86_BOOT): $(SRC)/platform/pc/boot.asm $(SRC)/platform/pc/layout.def $(RULES)
+$(X86_BOOT): $(PC_SRC)/boot.asm $(PC_SRC)/layout.def $(RULES)
 	@mkdir -p $(dir $@)
-	$(NASM) -f bin -I$(SRC)/platform/pc/ -DKERNEL_BASE=$(X86_BASE) -DKERNEL_LIMIT=$(X86_LIMIT) $< -o $@
+	$(NASM) -f bin -I$(PC_SRC)/ -DKERNEL_BASE=$(X86_BASE) -DKERNEL_LIMIT=$(X86_LIMIT) $< -o $@
+
+$(X86_DISK_BOOT): $(PC_SRC)/boot.asm $(PC_SRC)/layout.def $(PC_DISK_LAYOUT) $(PC_SRC)/disk_stage1.inc $(PC_SRC)/disk_stage2.inc $(RULES)
+	@mkdir -p $(dir $@)
+	$(NASM) -f bin -I$(PC_SRC)/ -DKERNEL_BASE=$(X86_BASE) -DKERNEL_LIMIT=$(X86_LIMIT) -DPC_DISK_BOOT $< -o $@
+
+$(X86_DISK) $(X86_FAULT_DISK): $(X86_DIR)/%.img: $(X86_DIR)/%.elf $(X86_DISK_BOOT) $(PC_DISK_LAYOUT) $(PC_DISK_PACKER)
+	$(PYTHON) $(PC_DISK_PACKER) $(X86_DISK_BOOT) $< $@ --base $(X86_BASE) --limit $(X86_LIMIT)
 
 $(X86_FAULT_ENTRY) $(ARM_FAULT_ENTRY): ENTRY_TEST_FLAGS := $(FAULT_BSS_FLAG)
 
@@ -93,11 +108,17 @@ run-x86_64: x86_64
 run-aarch64: aarch64
 	$(PYTHON) $(TEST_RUNNER) aarch64 $(QEMU_ARM) $(ARM_DIR)/kernel.elf --run
 
+run-x86_64-disk: x86_64-disk
+	$(PYTHON) $(TEST_RUNNER) x86_64 $(QEMU_X86) $(X86_DIR)/kernel.elf --disk-image $(X86_DISK) --run
+
 test-qemu: all $(X86_DIR)/fault.elf $(ARM_DIR)/fault.elf
 	$(PYTHON) $(TEST_RUNNER) x86_64 $(QEMU_X86) $(X86_DIR)/kernel.elf --boot-sector $(X86_BOOT) --nm $(LLVM_NM)
 	$(PYTHON) $(TEST_RUNNER) aarch64 $(QEMU_ARM) $(ARM_DIR)/kernel.elf --nm $(LLVM_NM)
 	$(PYTHON) $(TEST_RUNNER) x86_64 $(QEMU_X86) $(X86_DIR)/fault.elf --boot-sector $(X86_BOOT) --nm $(LLVM_NM) --fault
 	$(PYTHON) $(TEST_RUNNER) aarch64 $(QEMU_ARM) $(ARM_DIR)/fault.elf --nm $(LLVM_NM) --fault
+
+test-disk-qemu: $(X86_DISK) $(X86_FAULT_DISK)
+	$(PYTHON) -B $(PC_DISK_TEST) $(QEMU_X86) $(LLVM_NM) $(X86_DISK_BOOT) $(X86_DISK) $(X86_FAULT_DISK) $(X86_DIR)/kernel.elf $(X86_DIR)/fault.elf
 
 HOST_SYSROOT := $(shell if [ "$$(uname -s)" = Darwin ]; then xcrun --sdk macosx --show-sdk-path 2>/dev/null; fi)
 HOST_SRCS := tests/portable_memory.c $(SRC)/core/memory.c $(SRC)/platform/pc/e820.c $(SRC)/platform/virt/fdt.c
@@ -113,7 +134,7 @@ $(HOST_TEST): $(HOST_SRCS) $(HOST_DEPS)
 test-host: $(HOST_TEST)
 	$(HOST_TEST)
 
-test: test-host test-qemu
+test: test-host test-qemu test-disk-qemu
 
 -include $(X86_C_OBJS:.o=.d) $(ARM_C_OBJS:.o=.d) \
          $(X86_DIR)/core/kernel.d $(ARM_DIR)/core/kernel.d \

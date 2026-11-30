@@ -15,7 +15,7 @@ _start:
     lea rsp, [__boot_stack_top]
     xor ebp, ebp
 %ifdef PORTABLE_TEST_BSS
-    ; Set the sample after ELF loading and preserve its readback in .data.
+    ; Set the sample after loading and preserve its readback in .data.
     mov dword [bss_sample], PORTABLE_TEST_BSS
     mov eax, [bss_sample]
     mov [bss_prefill_readback], eax

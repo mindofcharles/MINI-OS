@@ -19,9 +19,29 @@ PD   equ PC_PML4 + 0x2000
     %error "three bootstrap tables must fit in aligned reserved low memory"
 %endif
 %if KERNEL_BASE < PC_LOW_MEMORY_END || KERNEL_BASE >= KERNEL_LIMIT || KERNEL_LIMIT != 0x400000
-    %error "the preload ELF must fit under the bootstrap identity mapping limit"
+    %error "the kernel must fit under the bootstrap identity mapping limit"
 %endif
 
+%macro PC_GDT 0
+align 8
+gdt:
+    dq 0
+    dq 0x00cf9a000000ffff       ; 32-bit code
+    dq 0x00cf92000000ffff       ; flat data
+    dq 0x00af9a000000ffff       ; 64-bit code
+gdt_descriptor:
+    dw gdt_descriptor - gdt - 1
+    dd gdt
+%endmacro
+
+%ifdef PC_DISK_BOOT
+%define DISK_CONST(name, value) name equ value
+%include "disk_layout.def"
+%undef DISK_CONST
+
+    jmp 0:boot_sector_start
+boot_sector_start:
+%endif
     cli
     cld
     xor ax, ax
@@ -30,13 +50,20 @@ PD   equ PC_PML4 + 0x2000
     mov ss, ax
     mov sp, PC_BOOT_SECTOR
 
+%ifdef PC_DISK_BOOT
+%include "disk_stage1.inc"
+%else
     ; The QEMU PC profile provides the fast A20 gate.
     in al, 0x92
     or al, 2
     and al, 0xfe
     out 0x92, al
+%endif
 
     call capture_e820
+%ifdef PC_DISK_BOOT
+    call load_disk_kernel
+%endif
     cli
     cld
     lgdt [gdt_descriptor]
@@ -58,8 +85,22 @@ capture_e820:
     mov eax, 0xe820
     mov ecx, PC_E820_SLOT_BYTES
     mov edx, 0x534d4150
+%ifdef PC_DISK_BOOT
+    push ds
+    push es
+    push di
+    stc
+%endif
     int 0x15
+%ifdef PC_DISK_BOOT
+    pop di
+    pop es
+    pop ds
+    ; Disk boot writes the kernel only after an explicitly completed map.
+    jc .failed
+%else
     jc .carry
+%endif
     cmp eax, 0x534d4150
     jne .failed
     cmp ecx, 20
@@ -75,20 +116,16 @@ capture_e820:
     mov dword [PC_E820_STATUS], 1
 .failed:
     ret
+%ifndef PC_DISK_BOOT
 .carry:
     cmp dword [PC_E820_COUNT], 0
     jne .complete
     ret
+%endif
 
-align 8
-gdt:
-    dq 0
-    dq 0x00cf9a000000ffff       ; 32-bit code
-    dq 0x00cf92000000ffff       ; flat data
-    dq 0x00af9a000000ffff       ; 64-bit code
-gdt_descriptor:
-    dw gdt_descriptor - gdt - 1
-    dd gdt
+%ifndef PC_DISK_BOOT
+PC_GDT
+%endif
 
 bits 32
 protected_mode:
@@ -98,13 +135,20 @@ protected_mode:
     mov ss, ax
     mov esp, PC_BOOT_SECTOR
 
+%ifdef PC_DISK_BOOT
+    mov esi, PC_DISK_BUFFER
+    mov edi, KERNEL_BASE
+    mov ecx, [payload_bytes]
+    rep movsb
+%endif
+
     mov edi, PC_PML4
     mov ecx, PC_PAGE_TABLE_BYTES / 4
     xor eax, eax
     rep stosd
     mov dword [PC_PML4], PDPT | 3
     mov dword [PDPT], PD | 3
-    ; Two 2 MiB identity mappings cover the bootstrap and the ELF image.
+    ; Two 2 MiB identity mappings cover the bootstrap and the kernel image.
     mov dword [PD], 0x000083
     mov dword [PD + 8], 0x200083
 
@@ -131,5 +175,10 @@ long_mode:
     mov eax, KERNEL_BASE
     jmp rax
 
+%ifdef PC_DISK_BOOT
+%include "disk_stage2.inc"
+    times PC_BOOTSTRAP_SECTORS * PC_DISK_SECTOR_BYTES - ($ - $$) db 0
+%else
     times 510 - ($ - $$) db 0
     dw 0xaa55
+%endif

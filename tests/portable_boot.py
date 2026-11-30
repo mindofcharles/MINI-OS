@@ -11,19 +11,26 @@ import time
 
 
 PREFIX = "MINI_OS_PORTABLE: "
+PC_DISK_PREFIX = "MINI_OS_PC_DISK: "
+TERMINAL_PREFIXES = tuple(prefix.encode() for prefix in (
+    PREFIX + "boot OK", PREFIX + "boot failed:", PREFIX + "x86_64 exception ",
+    PREFIX + "aarch64 exception ", PC_DISK_PREFIX + "failed: ",
+))
 
 
-def qemu_command(args: argparse.Namespace) -> list[str]:
+def qemu_command(args: argparse.Namespace, memory: str = "32M") -> list[str]:
     command = [
-        args.qemu, "-accel", "tcg", "-m", "32M", "-smp", "1", "-display", "none",
+        args.qemu, "-accel", "tcg", "-m", memory, "-smp", "1", "-display", "none",
         "-serial", "stdio", "-monitor", "none", "-nic", "none", "-no-reboot", "-no-shutdown",
     ]
     if args.arch == "x86_64":
+        image = args.disk_image or args.boot_sector
         command += [
             "-M", "pc-i440fx-11.1", "-cpu", "qemu64", "-boot", "order=c",
-            "-drive", f"file={args.boot_sector},if=ide,format=raw,snapshot=on",
-            "-device", f"loader,file={args.kernel}",
+            "-drive", f"file={image},if=ide,format=raw,snapshot=on",
         ]
+        if args.disk_image is None:
+            command += ["-device", f"loader,file={args.kernel}"]
     else:
         command += [
             "-M", "virt-11.1,secure=off,virtualization=off", "-cpu", "cortex-a57",
@@ -32,7 +39,7 @@ def qemu_command(args: argparse.Namespace) -> list[str]:
     return command
 
 
-def capture(command: list[str]) -> list[str]:
+def capture(command: list[str], *, settle_after_terminal: float = 0) -> list[str]:
     process = subprocess.Popen(
         command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
     )
@@ -42,6 +49,7 @@ def capture(command: list[str]) -> list[str]:
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
             deadline = time.monotonic() + 8
+            terminal_seen = False
             while time.monotonic() < deadline and selector.select(max(0, deadline - time.monotonic())):
                 chunk = os.read(process.stdout.fileno(), 4096)
                 if not chunk:
@@ -50,10 +58,11 @@ def capture(command: list[str]) -> list[str]:
                 if len(output) > 65536:
                     raise RuntimeError("excessive QEMU output")
                 full_lines = output.split(b"\n")[:-1]
-                if any(line.startswith((b"MINI_OS_PORTABLE: boot OK", b"MINI_OS_PORTABLE: boot failed:",
-                                        b"MINI_OS_PORTABLE: x86_64 exception ",
-                                        b"MINI_OS_PORTABLE: aarch64 exception ")) for line in full_lines):
-                    break
+                if not terminal_seen and any(line.startswith(TERMINAL_PREFIXES) for line in full_lines):
+                    if not settle_after_terminal:
+                        break
+                    terminal_seen = True
+                    deadline = min(deadline, time.monotonic() + settle_after_terminal)
     finally:
         if process.poll() is None:
             process.terminate()
@@ -90,6 +99,12 @@ def verify(args: argparse.Namespace, lines: list[str]) -> None:
     if start != expected_start or not start < end <= limit:
         raise RuntimeError("unexpected loaded ELF bounds")
 
+    if args.disk_image:
+        startup = [line for line in lines if line.startswith((PC_DISK_PREFIX, PREFIX))]
+        if (startup[:1] != [PC_DISK_PREFIX + "loaded"]
+                or any(line.startswith(PC_DISK_PREFIX) for line in startup[1:])):
+            raise RuntimeError("missing or out-of-order disk loader completion")
+
     logs = [line.removeprefix(PREFIX) for line in lines if line.startswith(PREFIX)]
     expected_prefix = [entry, "C entry OK", "memory handoff OK"]
     if logs[:3] != expected_prefix:
@@ -119,14 +134,16 @@ def main() -> int:
     parser.add_argument("arch", choices=("x86_64", "aarch64"))
     parser.add_argument("qemu")
     parser.add_argument("kernel")
-    parser.add_argument("--boot-sector")
+    media = parser.add_mutually_exclusive_group()
+    media.add_argument("--boot-sector")
+    media.add_argument("--disk-image")
     parser.add_argument("--nm", default="llvm-nm")
     parser.add_argument("--fault", action="store_true")
     parser.add_argument("--run", action="store_true", help="leave QEMU running with the serial console")
     args = parser.parse_args()
-    if (args.arch == "x86_64") != bool(args.boot_sector):
-        parser.error("only x86_64 takes a boot sector, and it requires one")
-    if any("," in path for path in [args.kernel, args.boot_sector or ""]):
+    if (args.arch == "x86_64") != bool(args.boot_sector or args.disk_image):
+        parser.error("x86_64 requires a boot sector or disk image; aarch64 takes neither")
+    if any("," in path for path in [args.kernel, args.boot_sector or "", args.disk_image or ""]):
         parser.error("image paths cannot contain a comma")
 
     command = qemu_command(args)
