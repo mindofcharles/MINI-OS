@@ -65,6 +65,8 @@ Run the host ASan/UBSan suites, the direct-load QEMU baselines, the PC disk regr
 make -f OS_src/portable/Makefile test
 ```
 
+Run just the read-only block interface tests with `make -f OS_src/portable/Makefile test-storage-host`. This compiles the block code for both kernel targets and tests it against a memory-backed disk under ASan and UBSan on the host. No runtime disk driver is linked into the boot images yet.
+
 Run the UEFI disk regression separately with EDK II available:
 
 ```sh

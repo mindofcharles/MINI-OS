@@ -71,7 +71,7 @@ ARM_HANDOFF_TEST := tests/portable_arm_handoff.py
 
 .PHONY: all x86_64 aarch64 x86_64-disk run-x86_64 run-aarch64 run-x86_64-disk \
         aarch64-uefi run-aarch64-uefi test-uefi-qemu \
-        test test-qemu test-host test-disk-qemu test-arm-handoff-qemu
+        test test-qemu test-host test-disk-qemu test-arm-handoff-qemu test-storage-host
 all: x86_64 aarch64
 x86_64: $(X86_DIR)/kernel.elf $(X86_BOOT)
 aarch64: $(ARM_DIR)/kernel.elf
@@ -194,9 +194,11 @@ test-arm-handoff-qemu: $(ARM_HANDOFF_FIXTURE) $(ARM_DIR)/kernel.elf $(ARM_DIR)/f
 HOST_SYSROOT := $(shell if [ "$$(uname -s)" = Darwin ]; then xcrun --sdk macosx --show-sdk-path 2>/dev/null; fi)
 HOST_SRCS := tests/portable_memory.c $(SRC)/core/memory.c $(SRC)/platform/pc/e820.c $(SRC)/platform/virt/fdt.c
 HOST_ARM_SRCS := tests/portable_arm_handoff.c $(SRC)/core/memory.c $(SRC)/arch/aarch64/handoff.c $(SRC)/platform/uefi/memory.c
+HOST_BLOCK_SRCS := tests/portable_block.c $(SRC)/core/block.c
 HOST_DEPS := $(wildcard $(SRC)/include/*.h) $(SRC)/platform/pc/layout.def $(RULES)
 HOST_TEST := $(OUT)/host/memory_test
 HOST_ARM_TEST := $(OUT)/host/aarch64_handoff_test
+HOST_BLOCK_TEST := $(OUT)/host/block_test
 HOST_FLAGS := -std=c17 -Wall -Wextra -Werror -pedantic-errors -I$(SRC)/include \
               $(if $(HOST_SYSROOT),-isysroot $(HOST_SYSROOT)) -O1 -g -fno-omit-frame-pointer \
               -fsanitize=address,undefined -fno-sanitize-recover=undefined
@@ -209,13 +211,21 @@ $(HOST_ARM_TEST): $(HOST_ARM_SRCS) $(HOST_DEPS)
 	@mkdir -p $(dir $@)
 	$(CLANG) $(HOST_FLAGS) $(HOST_ARM_SRCS) -o $@
 
-test-host: $(HOST_TEST) $(HOST_ARM_TEST)
+$(HOST_BLOCK_TEST): $(HOST_BLOCK_SRCS) $(SRC)/include/block.h $(RULES)
+	@mkdir -p $(dir $@)
+	$(CLANG) $(HOST_FLAGS) $(HOST_BLOCK_SRCS) -o $@
+
+test-storage-host: $(HOST_BLOCK_TEST) $(X86_DIR)/core/block.o $(ARM_DIR)/core/block.o
+	$(HOST_BLOCK_TEST)
+
+test-host: $(HOST_TEST) $(HOST_ARM_TEST) test-storage-host
 	$(HOST_TEST)
 	$(HOST_ARM_TEST)
 
 test: test-host test-qemu test-disk-qemu test-arm-handoff-qemu
 
 -include $(X86_C_OBJS:.o=.d) $(ARM_C_OBJS:.o=.d) \
+         $(X86_DIR)/core/block.d $(ARM_DIR)/core/block.d \
          $(X86_DIR)/core/kernel.d $(ARM_DIR)/core/kernel.d \
          $(X86_DIR)/core/kernel-fault.d $(ARM_DIR)/core/kernel-fault.d \
          $(UEFI_OBJS:.obj=.d) $(UEFI_MAIN:.obj=.d) $(UEFI_STALE_MAIN:.obj=.d) $(UEFI_BUSY_MAIN:.obj=.d)
