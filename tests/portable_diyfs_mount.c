@@ -242,6 +242,18 @@ static enum block_status file_read(void *context, uint64_t lba, struct block_vie
     return BLOCK_OK;
 }
 
+struct root_sample { size_t count; struct diyfs_dir_entry first; };
+
+static enum diyfs_status sample_entry(void *context, const struct diyfs_dir_entry *entry)
+{
+    struct root_sample *sample = context;
+    if (sample->count == 0) {
+        sample->first = *entry;
+    }
+    ++sample->count;
+    return DIYFS_OK;
+}
+
 static void test_existing_image(const char *path)
 {
     struct image_file image = {.file = fopen(path, "rb")};
@@ -251,8 +263,16 @@ static void test_existing_image(const char *path)
     const struct block_device dev = {SECTOR, (uint64_t)bytes / SECTOR, &image, file_read};
     struct diyfs_volume volume;
     CHECK(diyfs_mount(&volume, &dev) == DIYFS_OK);
-    printf("existing DIY-FS image: root starts at data block %" PRIu32 " (%" PRIu32 " blocks): PASS\n",
-           volume.root_first_block, volume.root_block_count);
+    struct root_sample sample = {0};
+    CHECK(diyfs_root_foreach(&volume, sample_entry, &sample) == DIYFS_OK);
+    if (sample.count != 0) {
+        struct diyfs_dir_entry found;
+        CHECK(diyfs_root_lookup(&volume, sample.first.name, strlen(sample.first.name), &found) == DIYFS_OK);
+        CHECK(found.inode == sample.first.inode && found.type == sample.first.type &&
+              found.size == sample.first.size && strcmp(found.name, sample.first.name) == 0);
+    }
+    printf("existing DIY-FS image: root starts at data block %" PRIu32 " (%" PRIu32 " blocks, %zu entries): PASS\n",
+           volume.root_first_block, volume.root_block_count, sample.count);
     CHECK(fclose(image.file) == 0);
 }
 

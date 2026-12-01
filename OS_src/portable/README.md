@@ -76,7 +76,7 @@ make -f OS_src/portable/Makefile test
 
 Run just the storage host tests with `make -f OS_src/portable/Makefile test-storage-host`. This compiles the shared code for both kernel targets and runs the memory-backed block, VirtIO device model, and AArch64 device-tree parser tests under ASan and UBSan. The default boot-only images do not link a runtime disk driver.
 
-Run `make -f OS_src/portable/Makefile test-diyfs-host` to test the read-only DIY-FS mount with ASan and UBSan and compile it for both kernel targets. The test checks the volume metadata and root FAT chain. It is not yet linked into the boot or storage probe images. To check a clean legacy image on the host, pass its path to `build/portable/host/diyfs_mount_test`; the test opens it read-only.
+Run `make -f OS_src/portable/Makefile test-diyfs-host` to test the read-only DIY-FS mount, root enumeration, and name lookup with ASan and UBSan and compile the code for both kernel targets. It is not yet linked into the boot or storage probe images. Pass a clean legacy image to `build/portable/host/diyfs_mount_test` to mount it and examine its root on the host without modifying the image.
 
 Run the UEFI disk-boot regression separately with EDK II available:
 
