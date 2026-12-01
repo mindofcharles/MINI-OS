@@ -63,6 +63,8 @@ X86_STORAGE_OBJS := $(addprefix $(X86_DIR)/,$(X86_STORAGE_SRCS:.c=.o))
 ARM_STORAGE_SRCS := $(VIRTIO_BLK_SRCS) core/block.c core/storage_probe.c platform/virt/fdt_pci.c platform/virt/storage.c
 ARM_STORAGE_OBJS := $(addprefix $(ARM_DIR)/,$(ARM_STORAGE_SRCS:.c=.o))
 ARM_STORAGE_EARLY := $(ARM_DIR)/platform/virt/early-storage.o
+DIYFS_MOUNT_SRC := fs/diyfs/mount.c
+DIYFS_MOUNT_OBJS := $(X86_DIR)/$(DIYFS_MOUNT_SRC:.c=.o) $(ARM_DIR)/$(DIYFS_MOUNT_SRC:.c=.o)
 UEFI_SRCS := $(CORE_SRCS) arch/aarch64/handoff.c platform/virt/fdt.c platform/uefi/memory.c platform/uefi/payload.c
 UEFI_OBJS := $(addprefix $(UEFI_DIR)/,$(UEFI_SRCS:.c=.obj)) $(UEFI_DIR)/arch/aarch64/uefi_enter.obj
 UEFI_MAIN := $(UEFI_DIR)/platform/uefi/boot.obj
@@ -81,7 +83,7 @@ ARM_HANDOFF_TEST := tests/portable_arm_handoff.py
 .PHONY: all x86_64 aarch64 x86_64-disk x86_64-storage run-x86_64 run-aarch64 run-x86_64-disk \
         aarch64-uefi aarch64-uefi-storage run-aarch64-uefi test-uefi-qemu \
         test test-qemu test-host test-disk-qemu test-arm-handoff-qemu test-storage-host test-storage-qemu \
-        test-storage-pc-qemu test-storage-uefi-qemu
+        test-storage-pc-qemu test-storage-uefi-qemu test-diyfs-host
 all: x86_64 aarch64
 x86_64: $(X86_DIR)/kernel.elf $(X86_BOOT)
 aarch64: $(ARM_DIR)/kernel.elf
@@ -233,12 +235,16 @@ HOST_ARM_SRCS := tests/portable_arm_handoff.c $(SRC)/core/memory.c $(SRC)/arch/a
 HOST_BLOCK_SRCS := tests/portable_block.c $(SRC)/core/block.c
 HOST_VIRTIO_BLK_SRCS := tests/portable_virtio_blk.c $(SRC)/core/block.c $(addprefix $(SRC)/,$(VIRTIO_BLK_SRCS))
 HOST_VIRT_PCI_SRCS := tests/portable_virt_pci.c $(VIRT_SRC)/fdt_pci.c
+HOST_DIYFS_SRCS := tests/portable_diyfs_mount.c $(SRC)/$(DIYFS_MOUNT_SRC) $(SRC)/core/block.c
+HOST_DIYFS_DEPS := $(addprefix $(SRC)/include/,diyfs.h block.h boot_endian.h) \
+                   $(SRC)/fs/diyfs/layout.h OS_src/kernel/fs/layout.def $(RULES)
 HOST_DEPS := $(wildcard $(SRC)/include/*.h) $(PC_SRC)/layout.def $(VIRT_SRC)/fdt_internal.h $(RULES)
 HOST_TEST := $(OUT)/host/memory_test
 HOST_ARM_TEST := $(OUT)/host/aarch64_handoff_test
 HOST_BLOCK_TEST := $(OUT)/host/block_test
 HOST_VIRTIO_BLK_TEST := $(OUT)/host/virtio_blk_test
 HOST_VIRT_PCI_TEST := $(OUT)/host/virt_fdt_pci_test
+HOST_DIYFS_TEST := $(OUT)/host/diyfs_mount_test
 HOST_FLAGS := -std=c17 -Wall -Wextra -Werror -pedantic-errors -I$(SRC)/include \
               $(if $(HOST_SYSROOT),-isysroot $(HOST_SYSROOT)) -O1 -g -fno-omit-frame-pointer \
               -fsanitize=address,undefined -fno-sanitize-recover=undefined
@@ -263,12 +269,19 @@ $(HOST_VIRT_PCI_TEST): $(HOST_VIRT_PCI_SRCS) $(HOST_DEPS) $(VIRT_SRC)/pci.h
 	@mkdir -p $(dir $@)
 	$(CLANG) $(HOST_FLAGS) -I$(VIRT_SRC) $(HOST_VIRT_PCI_SRCS) -o $@
 
+$(HOST_DIYFS_TEST): $(HOST_DIYFS_SRCS) $(HOST_DIYFS_DEPS)
+	@mkdir -p $(dir $@)
+	$(CLANG) $(HOST_FLAGS) $(HOST_DIYFS_SRCS) -o $@
+
+test-diyfs-host: $(HOST_DIYFS_TEST) $(DIYFS_MOUNT_OBJS)
+	$(HOST_DIYFS_TEST)
+
 test-storage-host: $(HOST_BLOCK_TEST) $(HOST_VIRTIO_BLK_TEST) $(HOST_VIRT_PCI_TEST) $(X86_STORAGE_OBJS) $(ARM_STORAGE_OBJS)
 	$(HOST_BLOCK_TEST)
 	$(HOST_VIRTIO_BLK_TEST)
 	$(HOST_VIRT_PCI_TEST)
 
-test-host: $(HOST_TEST) $(HOST_ARM_TEST) test-storage-host
+test-host: $(HOST_TEST) $(HOST_ARM_TEST) test-storage-host test-diyfs-host
 	$(HOST_TEST)
 	$(HOST_ARM_TEST)
 
@@ -276,6 +289,7 @@ test: test-host test-qemu test-disk-qemu test-arm-handoff-qemu test-storage-pc-q
 
 -include $(X86_C_OBJS:.o=.d) $(ARM_C_OBJS:.o=.d) \
          $(X86_STORAGE_OBJS:.o=.d) $(ARM_STORAGE_OBJS:.o=.d) $(X86_DIR)/core/kernel-storage.d \
+         $(DIYFS_MOUNT_OBJS:.o=.d) \
          $(ARM_DIR)/core/kernel-storage.d $(ARM_STORAGE_EARLY:.o=.d) \
          $(X86_DIR)/core/kernel.d $(ARM_DIR)/core/kernel.d \
          $(X86_DIR)/core/kernel-fault.d $(ARM_DIR)/core/kernel-fault.d \

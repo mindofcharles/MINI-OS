@@ -1,0 +1,37 @@
+#ifndef MINI_OS_PORTABLE_DIYFS_LAYOUT_H
+#define MINI_OS_PORTABLE_DIYFS_LAYOUT_H
+
+#define FS_LAYOUT_CONST(name, value) enum { name = value };
+#include "../../../kernel/fs/layout.def"
+#undef FS_LAYOUT_CONST
+
+enum {
+    DIYFS_SECTOR_BYTES = 512,
+    DIYFS_VOLUME_SECTORS = FS_DATA_START_LBA + FS_DATA_BLOCK_COUNT,
+    DIYFS_ROOT_INODE = 0,
+    DIYFS_FIRST_DATA_BLOCK = 2,
+    DIYFS_DIRECTORY = 2,
+    DIYFS_INODE_BYTES = 64,
+    DIYFS_INODE_TYPE_OFF = 0,
+    DIYFS_INODE_NAME_OFF = 1,
+    DIYFS_INODE_SIZE_OFF = 28,
+    DIYFS_INODE_FIRST_OFF = 32,
+    DIYFS_INODE_BLOCKS_OFF = 36,
+    DIYFS_INODE_PARENT_OFF = 40,
+    DIYFS_FAT_ENTRY_BYTES = 2,
+    DIYFS_FAT_PER_SECTOR = DIYFS_SECTOR_BYTES / DIYFS_FAT_ENTRY_BYTES,
+    DIYFS_FAT_EOC = 0xffff
+};
+
+_Static_assert(FS_SUPER_DIRTY_OFFSET == 24, "superblock layout");
+_Static_assert(FS_SUPERBLOCK_LBA + 1 == FS_INODE_BMAP_LBA && FS_INODE_BMAP_LBA + 1 == FS_FAT_LBA &&
+               FS_FAT_LBA + FS_FAT_SECS == FS_INODE_START_LBA &&
+               FS_INODE_START_LBA + FS_INODE_SECS == FS_DATA_START_LBA, "metadata is contiguous");
+_Static_assert(FS_INODE_COUNT % 8 == 0 && FS_INODE_COUNT / 8 <= DIYFS_SECTOR_BYTES &&
+               FS_INODE_COUNT * DIYFS_INODE_BYTES == FS_INODE_SECS * DIYFS_SECTOR_BYTES &&
+               DIYFS_SECTOR_BYTES % DIYFS_INODE_BYTES == 0, "inode bitmap and table geometry");
+_Static_assert(FS_FAT_SECS * DIYFS_FAT_PER_SECTOR == FS_DATA_BLOCK_COUNT &&
+               (int)FS_DATA_BLOCK_COUNT > (int)DIYFS_FIRST_DATA_BLOCK &&
+               (int)FS_DATA_BLOCK_COUNT <= (int)DIYFS_FAT_EOC, "FAT geometry");
+
+#endif
