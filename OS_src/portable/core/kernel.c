@@ -1,4 +1,7 @@
 #include "boot.h"
+#ifdef PORTABLE_TEST_STORAGE
+#include "storage.h"
+#endif
 
 static volatile uint32_t data_sample = UINT32_C(0xc170da7a);
 #ifdef PORTABLE_TEST_EXCEPTION
@@ -74,6 +77,9 @@ _Noreturn void kernel_main(const struct boot_info *info)
     arch_test_exception();
     boot_fail("exception test returned");
 #else
+#ifdef PORTABLE_TEST_STORAGE
+    storage_probe(info);
+#endif
     boot_puts("MINI_OS_PORTABLE: boot OK\n");
     arch_halt();
 #endif

@@ -28,6 +28,7 @@ PC_SRC := $(SRC)/platform/pc
 X86_DISK_BOOT := $(X86_DIR)/disk-bootstrap.bin
 X86_DISK := $(X86_DIR)/kernel.img
 X86_FAULT_DISK := $(X86_DIR)/fault.img
+X86_STORAGE_DISK := $(X86_DIR)/storage.img
 PC_DISK_LAYOUT := $(PC_SRC)/disk_layout.def
 PC_DISK_PACKER := tools/mk_portable_pc_disk.py
 PAYLOAD_PACKER := tools/portable_payload.py
@@ -54,6 +55,10 @@ X86_SRCS := $(CORE_SRCS) arch/x86_64/fault.c platform/pc/early.c platform/pc/e82
 ARM_SRCS := $(CORE_SRCS) arch/aarch64/fault.c arch/aarch64/handoff.c platform/virt/early.c platform/virt/fdt.c
 X86_C_OBJS := $(addprefix $(X86_DIR)/,$(X86_SRCS:.c=.o))
 ARM_C_OBJS := $(addprefix $(ARM_DIR)/,$(ARM_SRCS:.c=.o))
+VIRTIO_BLK_SRCS := drivers/block/virtio_pci.c drivers/block/virtio_blk.c
+X86_STORAGE_SRCS := $(VIRTIO_BLK_SRCS) core/block.c core/storage_probe.c platform/pc/storage.c
+X86_STORAGE_OBJS := $(addprefix $(X86_DIR)/,$(X86_STORAGE_SRCS:.c=.o))
+ARM_STORAGE_OBJS := $(addprefix $(ARM_DIR)/,$(VIRTIO_BLK_SRCS:.c=.o)) $(ARM_DIR)/core/block.o
 UEFI_SRCS := $(CORE_SRCS) arch/aarch64/handoff.c platform/virt/fdt.c platform/uefi/memory.c platform/uefi/payload.c
 UEFI_OBJS := $(addprefix $(UEFI_DIR)/,$(UEFI_SRCS:.c=.obj)) $(UEFI_DIR)/arch/aarch64/uefi_enter.obj
 UEFI_MAIN := $(UEFI_DIR)/platform/uefi/boot.obj
@@ -69,13 +74,14 @@ PC_DISK_TEST := tests/portable_pc_disk.py
 ARM_HANDOFF_FIXTURE := $(ARM_DIR)/handoff-fixture.bin
 ARM_HANDOFF_TEST := tests/portable_arm_handoff.py
 
-.PHONY: all x86_64 aarch64 x86_64-disk run-x86_64 run-aarch64 run-x86_64-disk \
+.PHONY: all x86_64 aarch64 x86_64-disk x86_64-storage run-x86_64 run-aarch64 run-x86_64-disk \
         aarch64-uefi run-aarch64-uefi test-uefi-qemu \
-        test test-qemu test-host test-disk-qemu test-arm-handoff-qemu test-storage-host
+        test test-qemu test-host test-disk-qemu test-arm-handoff-qemu test-storage-host test-storage-qemu
 all: x86_64 aarch64
 x86_64: $(X86_DIR)/kernel.elf $(X86_BOOT)
 aarch64: $(ARM_DIR)/kernel.elf
 x86_64-disk: $(X86_DISK)
+x86_64-storage: $(X86_STORAGE_DISK)
 aarch64-uefi: $(UEFI_IMAGE)
 
 $(X86_DIR)/%.o: $(SRC)/%.c $(RULES)
@@ -87,6 +93,10 @@ $(ARM_DIR)/%.o: $(SRC)/%.c $(RULES)
 	$(CLANG) $(ARM_FLAGS) $(ARM_OBJECT_FLAGS) -MMD -MP -c $< -o $@
 
 $(ARM_DIR)/arch/aarch64/handoff.o: ARM_OBJECT_FLAGS := -DAARCH64_BOOT_IMPORT_ONLY
+
+$(X86_DIR)/core/kernel-storage.o: $(SRC)/core/kernel.c $(RULES)
+	@mkdir -p $(dir $@)
+	$(CLANG) $(X86_FLAGS) -DPORTABLE_TEST_STORAGE -MMD -MP -c $< -o $@
 
 $(X86_DIR)/core/kernel-fault.o: $(SRC)/core/kernel.c $(RULES)
 	@mkdir -p $(dir $@)
@@ -104,7 +114,7 @@ $(X86_DISK_BOOT): $(PC_SRC)/boot.asm $(PC_SRC)/layout.def $(PC_DISK_LAYOUT) $(PC
 	@mkdir -p $(dir $@)
 	$(NASM) -f bin -I$(PC_SRC)/ -DKERNEL_BASE=$(X86_BASE) -DKERNEL_LIMIT=$(X86_LIMIT) -DPC_DISK_BOOT $< -o $@
 
-$(X86_DISK) $(X86_FAULT_DISK): $(X86_DIR)/%.img: $(X86_DIR)/%.elf $(X86_DISK_BOOT) $(PC_DISK_LAYOUT) $(PC_DISK_PACKER) $(PAYLOAD_PACKER)
+$(X86_DISK) $(X86_FAULT_DISK) $(X86_STORAGE_DISK): $(X86_DIR)/%.img: $(X86_DIR)/%.elf $(X86_DISK_BOOT) $(PC_DISK_LAYOUT) $(PC_DISK_PACKER) $(PAYLOAD_PACKER)
 	$(PYTHON) -B $(PC_DISK_PACKER) $(X86_DISK_BOOT) $< $@ --base $(X86_BASE) --limit $(X86_LIMIT)
 
 $(UEFI_DIR)/%.obj: $(SRC)/%.c $(RULES)
@@ -146,7 +156,8 @@ $(ARM_ENTRY) $(ARM_FAULT_ENTRY): $(SRC)/arch/aarch64/entry.S $(SRC)/include/aarc
 
 $(X86_DIR)/kernel.elf: $(X86_ENTRY) $(X86_C_OBJS) $(X86_DIR)/core/kernel.o
 $(X86_DIR)/fault.elf: $(X86_FAULT_ENTRY) $(X86_C_OBJS) $(X86_DIR)/core/kernel-fault.o
-$(X86_DIR)/kernel.elf $(X86_DIR)/fault.elf: $(SRC)/kernel.ld $(RULES)
+$(X86_DIR)/storage.elf: $(X86_ENTRY) $(X86_C_OBJS) $(X86_STORAGE_OBJS) $(X86_DIR)/core/kernel-storage.o
+$(X86_DIR)/kernel.elf $(X86_DIR)/fault.elf $(X86_DIR)/storage.elf: $(SRC)/kernel.ld $(RULES)
 	$(LLD) -m elf_x86_64 $(LINK_FLAGS) --defsym=KERNEL_BASE=$(X86_BASE) --defsym=KERNEL_LIMIT=$(X86_LIMIT) \
 		-Map=$@.map $(filter %.o,$^) -o $@
 
@@ -181,6 +192,10 @@ test-qemu: all $(X86_DIR)/fault.elf $(ARM_DIR)/fault.elf
 test-disk-qemu: $(X86_DISK) $(X86_FAULT_DISK)
 	$(PYTHON) -B $(PC_DISK_TEST) $(QEMU_X86) $(LLVM_NM) $(X86_DISK_BOOT) $(X86_DISK) $(X86_FAULT_DISK) $(X86_DIR)/kernel.elf $(X86_DIR)/fault.elf
 
+test-storage-qemu: $(X86_STORAGE_DISK) $(X86_DISK)
+	$(PYTHON) -B tests/portable_storage.py $(QEMU_X86) $(LLVM_NM) $(X86_STORAGE_DISK) $(X86_DIR)/storage.elf \
+		$(X86_DISK) $(X86_DIR)/kernel.elf
+
 $(ARM_DIR)/handoff-fixture.o: tests/portable_arm_fixture.S $(SRC)/include/aarch64_boot.h $(RULES)
 	@mkdir -p $(dir $@)
 	$(CLANG) --target=aarch64-unknown-none-elf -I$(SRC)/include -DPORTABLE_ARM_IMAGE_BASE=$(ARM_BASE) -c $< -o $@
@@ -195,10 +210,12 @@ HOST_SYSROOT := $(shell if [ "$$(uname -s)" = Darwin ]; then xcrun --sdk macosx 
 HOST_SRCS := tests/portable_memory.c $(SRC)/core/memory.c $(SRC)/platform/pc/e820.c $(SRC)/platform/virt/fdt.c
 HOST_ARM_SRCS := tests/portable_arm_handoff.c $(SRC)/core/memory.c $(SRC)/arch/aarch64/handoff.c $(SRC)/platform/uefi/memory.c
 HOST_BLOCK_SRCS := tests/portable_block.c $(SRC)/core/block.c
+HOST_VIRTIO_BLK_SRCS := tests/portable_virtio_blk.c $(SRC)/core/block.c $(addprefix $(SRC)/,$(VIRTIO_BLK_SRCS))
 HOST_DEPS := $(wildcard $(SRC)/include/*.h) $(SRC)/platform/pc/layout.def $(RULES)
 HOST_TEST := $(OUT)/host/memory_test
 HOST_ARM_TEST := $(OUT)/host/aarch64_handoff_test
 HOST_BLOCK_TEST := $(OUT)/host/block_test
+HOST_VIRTIO_BLK_TEST := $(OUT)/host/virtio_blk_test
 HOST_FLAGS := -std=c17 -Wall -Wextra -Werror -pedantic-errors -I$(SRC)/include \
               $(if $(HOST_SYSROOT),-isysroot $(HOST_SYSROOT)) -O1 -g -fno-omit-frame-pointer \
               -fsanitize=address,undefined -fno-sanitize-recover=undefined
@@ -215,17 +232,22 @@ $(HOST_BLOCK_TEST): $(HOST_BLOCK_SRCS) $(SRC)/include/block.h $(RULES)
 	@mkdir -p $(dir $@)
 	$(CLANG) $(HOST_FLAGS) $(HOST_BLOCK_SRCS) -o $@
 
-test-storage-host: $(HOST_BLOCK_TEST) $(X86_DIR)/core/block.o $(ARM_DIR)/core/block.o
+$(HOST_VIRTIO_BLK_TEST): $(HOST_VIRTIO_BLK_SRCS) $(addprefix $(SRC)/include/,block.h virtio_pci.h virtio_blk.h) $(RULES)
+	@mkdir -p $(dir $@)
+	$(CLANG) $(HOST_FLAGS) $(HOST_VIRTIO_BLK_SRCS) -o $@
+
+test-storage-host: $(HOST_BLOCK_TEST) $(HOST_VIRTIO_BLK_TEST) $(X86_STORAGE_OBJS) $(ARM_STORAGE_OBJS)
 	$(HOST_BLOCK_TEST)
+	$(HOST_VIRTIO_BLK_TEST)
 
 test-host: $(HOST_TEST) $(HOST_ARM_TEST) test-storage-host
 	$(HOST_TEST)
 	$(HOST_ARM_TEST)
 
-test: test-host test-qemu test-disk-qemu test-arm-handoff-qemu
+test: test-host test-qemu test-disk-qemu test-arm-handoff-qemu test-storage-qemu
 
 -include $(X86_C_OBJS:.o=.d) $(ARM_C_OBJS:.o=.d) \
-         $(X86_DIR)/core/block.d $(ARM_DIR)/core/block.d \
+         $(X86_STORAGE_OBJS:.o=.d) $(ARM_STORAGE_OBJS:.o=.d) $(X86_DIR)/core/kernel-storage.d \
          $(X86_DIR)/core/kernel.d $(ARM_DIR)/core/kernel.d \
          $(X86_DIR)/core/kernel-fault.d $(ARM_DIR)/core/kernel-fault.d \
          $(UEFI_OBJS:.obj=.d) $(UEFI_MAIN:.obj=.d) $(UEFI_STALE_MAIN:.obj=.d) $(UEFI_BUSY_MAIN:.obj=.d)

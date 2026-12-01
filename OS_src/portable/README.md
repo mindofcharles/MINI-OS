@@ -23,7 +23,13 @@ Only the disk image is passed to QEMU as boot media. The first sector uses the B
 
 The disk layout uses 512-byte sectors. LBA 0 is the boot sector, LBAs 1–3 are the second stage, LBA 4 holds a 12-byte little-endian header (`MOS1`, initialized byte count, CRC-32), and the payload starts at LBA 5. The host packer checks the ELF load segments against the link window, including their uninitialized memory spans, and preserves the spacing between segments. The CRC covers the payload bytes only, excluding sector padding. This detects accidental corruption; it is not authentication.
 
-This path uses BIOS reads on the selected PC IDE profile and does not mount DIY-FS or provide storage services after kernel entry.
+The boot-only image uses BIOS reads on the selected PC IDE profile and does not mount DIY-FS or provide runtime storage.
+
+## x86-64 Runtime Storage Probe
+
+`make -f OS_src/portable/Makefile x86_64-storage` builds a separate `build/portable/x86_64/storage.img` with the same BIOS loader. After the kernel checks the memory handoff, it accesses one read-only, modern VirtIO PCI data disk at `00:05.0`. It does not use the BIOS boot drive for data. The probe supports 512-byte logical blocks on the selected QEMU profile and does not mount a filesystem.
+
+`make -f OS_src/portable/Makefile test-storage-qemu` supplies the data disks and compares the bytes read from them, including a request interrupted by an injected I/O error. It checks that a decoy at another slot cannot replace the configured data disk, that unsupported devices are rejected, and that neither boot nor data images are modified.
 
 ## AArch64 UEFI Disk Boot
 
@@ -59,13 +65,13 @@ The EFI memory converter admits ordinary conventional memory and verifies that l
 
 ## Verification
 
-Run the host ASan/UBSan suites, the direct-load QEMU baselines, the PC disk regression, and the AArch64 handoff tests with Python 3 and `llvm-nm`:
+Run the host ASan/UBSan suites, the direct-load QEMU baselines, the PC disk boot and storage regressions, and the AArch64 handoff tests with Python 3 and `llvm-nm`:
 
 ```sh
 make -f OS_src/portable/Makefile test
 ```
 
-Run just the read-only block interface tests with `make -f OS_src/portable/Makefile test-storage-host`. This compiles the block code for both kernel targets and tests it against a memory-backed disk under ASan and UBSan on the host. No runtime disk driver is linked into the boot images yet.
+Run just the storage host tests with `make -f OS_src/portable/Makefile test-storage-host`. This compiles the shared code for both kernel targets and runs the memory-backed block and VirtIO device-model tests under ASan and UBSan. Only the optional PC storage image links a runtime disk driver.
 
 Run the UEFI disk regression separately with EDK II available:
 
