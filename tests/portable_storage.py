@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Read a separate data disk after the portable PC BIOS disk boot."""
+"""Exercise the same data disk reads after BIOS or UEFI disk boot."""
 
 import argparse
 import errno
 from hashlib import sha256
 from pathlib import Path
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from portable_arm_uefi import (ENTRY as ARM_ENTRY, KERNEL_LIMIT, KERNEL_START, RAM_END, RAM_START,
+                               UEFI, check_gpt_and_loader, parse_hex, qemu as qemu_uefi)
 from portable_boot import PREFIX, capture, qemu_command, symbols, verify
 
 
@@ -21,6 +24,14 @@ CANARY = b"\xa5" * SECTOR
 def data_image(tag: str) -> bytes:
     return b"".join(sha256(f"portable-storage:{tag}:{lba}:{piece}".encode("ascii")).digest()
                     for lba in range(BLOCKS) for piece in range(SECTOR // 32))
+
+
+def image_hash(path: Path) -> bytes:
+    digest = sha256()
+    with path.open("rb") as image:
+        for chunk in iter(lambda: image.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.digest()
 
 
 def attach(path: Path, name: str, slot: int, *, size: int = SECTOR, readonly: bool = True,
@@ -38,7 +49,8 @@ def attach(path: Path, name: str, slot: int, *, size: int = SECTOR, readonly: bo
 
 def check_reservations(args: argparse.Namespace) -> None:
     image = symbols(args.nm, args.kernel)
-    names = {"pc_storage_pd", "pc_storage_pt", "pc_storage_disk"}
+    pages = {"pc_storage_pd", "pc_storage_pt"} if args.arch == "x86_64" else set()
+    names = pages | {"pc_storage_disk" if args.arch == "x86_64" else "virt_storage_disk"}
     output = subprocess.run([args.nm, "--defined-only", "--print-size", args.kernel],
                             check=True, capture_output=True, text=True, timeout=8).stdout
     found = {}
@@ -48,7 +60,7 @@ def check_reservations(args: argparse.Namespace) -> None:
             address, size = (int(value, 16) for value in fields[:2])
             if not image["__image_start"] <= address < address + size <= image["__image_end"]:
                 raise RuntimeError(f"{fields[-1]} is outside the reserved kernel image")
-            if fields[-1] != "pc_storage_disk" and (size != 4096 or address % 4096):
+            if fields[-1] in pages and (size != 4096 or address % 4096):
                 raise RuntimeError(f"{fields[-1]} is not exactly one aligned page")
             found[fields[-1]] = (address, address + size)
     spans = sorted(found.values())
@@ -56,19 +68,38 @@ def check_reservations(args: argparse.Namespace) -> None:
         raise RuntimeError("missing or overlapping runtime page tables or DMA arena")
 
 
-def reference_top(args: argparse.Namespace, options: list[str]) -> int:
-    # SeaBIOS reserves additional RAM for each attached VirtIO disk, even
-    # when booting the IDE disk. Use the regular kernel with the same devices.
-    lines = capture(qemu_command(args) + options)
-    ranges = [line for line in lines if line.startswith(PREFIX + "usable ")]
-    if len(ranges) != 2:
-        raise RuntimeError("unexpected reference memory ranges\n" + "\n".join(lines))
-    top = int(ranges[1].rsplit(" ", 1)[1], 16)
-    image = symbols(args.nm, args.kernel)
-    if not image["__image_end"] < top <= 32 * 1024 * 1024 or top % 4096:
-        raise RuntimeError("invalid top of usable RAM in the reference boot")
-    verify(args, lines, spans=[(0x100000, image["__image_start"]), (image["__image_end"], top)])
-    return top
+def boot(args: argparse.Namespace, options: list[str], machine: tuple[str, ...]) -> list[str]:
+    command = qemu_command(args) if args.arch == "x86_64" else qemu_uefi(args, Path(args.disk_image))
+    if machine:
+        idx = command.index("-M") + 1
+        command[idx] += "," + ",".join(machine)
+    if "-kernel" in command or any(arg.startswith("loader,") for arg in command):
+        raise RuntimeError("storage must boot the kernel from disk")
+    return capture(command + options)
+
+
+def memory_ranges(args: argparse.Namespace, lines: list[str]) -> list[tuple[int, int]]:
+    spans = parse_hex(lines, PREFIX + "usable ", 2)
+    if args.arch == "x86_64":
+        image = symbols(args.nm, args.kernel)
+        if len(spans) != 2 or not image["__image_end"] < spans[1][1] <= 32 * 1024 * 1024 or spans[1][1] % 4096:
+            raise RuntimeError("invalid PC usable RAM")
+        verify(args, lines, spans=[(0x100000, image["__image_start"]), (image["__image_end"], spans[1][1])])
+    else:
+        events = [line for line in lines if line.startswith((UEFI, PREFIX))]
+        if events[:2] != [UEFI + "boot services exited", PREFIX + ARM_ENTRY]:
+            raise RuntimeError("missing AArch64 UEFI handoff")
+        previous = RAM_START - 1
+        for begin, end in spans:
+            if (not RAM_START <= begin < end <= RAM_END or previous >= begin or
+                    begin < KERNEL_LIMIT and KERNEL_START < end or (begin | end) % 4096):
+                raise RuntimeError("invalid AArch64 usable RAM")
+            previous = end
+        if not spans:
+            raise RuntimeError("missing AArch64 usable RAM")
+        guest = argparse.Namespace(arch=args.arch, nm=args.nm, kernel=args.kernel, disk_image=None, fault=False)
+        verify(guest, lines, entry=ARM_ENTRY, spans=spans)
+    return spans
 
 
 def expected(data: bytes, error: bool = False) -> list[str]:
@@ -83,12 +114,22 @@ def expected(data: bytes, error: bool = False) -> list[str]:
 
 
 def check(args: argparse.Namespace, reference: argparse.Namespace, name: str,
-          options: list[str], want: list[str]) -> None:
-    top = reference_top(reference, options)
-    lines = capture(qemu_command(args) + options)
+          options: list[str], want: list[str], machine: tuple[str, ...] = ()) -> None:
+    # Firmware reserves memory for the attached devices. Compare with the
+    # same topology in a boot-only kernel, not with a bare-boot memory map.
+    reference_lines = boot(reference, options, machine)
     try:
-        image = symbols(args.nm, args.kernel)
-        verify(args, lines, spans=[(0x100000, image["__image_start"]), (image["__image_end"], top)])
+        reserved = memory_ranges(reference, reference_lines)
+    except (ValueError, RuntimeError) as error:
+        raise RuntimeError(f"{name} (reference): {error}\n" + "\n".join(reference_lines)) from error
+    lines = boot(args, options, machine)
+    try:
+        spans = memory_ranges(args, lines)
+        if args.arch == "x86_64":
+            # The x86 loader reserves the linked image; EFI reserves its full window.
+            reserved[1] = (symbols(args.nm, args.kernel)["__image_end"], reserved[1][1])
+        if spans != reserved:
+            raise RuntimeError("storage changed the usable RAM outside its reserved image")
         messages = [line.removeprefix(STORAGE) for line in lines if line.startswith(STORAGE)]
         if messages != want:
             mismatch = next((i for i, (actual, planned) in enumerate(zip(messages, want))
@@ -100,28 +141,38 @@ def check(args: argparse.Namespace, reference: argparse.Namespace, name: str,
     except (ValueError, RuntimeError) as error:
         summary = (line.rsplit(" ", 1)[0] if line.startswith(STORAGE + "read ") else line for line in lines)
         raise RuntimeError(f"{name}: {error}\n" + "\n".join(summary)) from error
-    print(f"portable PC storage: {name}: PASS", flush=True)
+    print(f"portable {args.arch} storage: {name}: PASS", flush=True)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("arch", choices=("x86_64", "aarch64"))
     parser.add_argument("qemu")
     parser.add_argument("nm")
     parser.add_argument("disk_image")
     parser.add_argument("kernel")
     parser.add_argument("reference_disk")
     parser.add_argument("reference_kernel")
+    parser.add_argument("--firmware", default="edk2-aarch64-code.fd")
+    parser.add_argument("--loader", type=Path)
     args = parser.parse_args()
-    args.arch, args.fault = "x86_64", False
+    args.fault = False
+    if args.arch == "aarch64" and args.loader is None:
+        parser.error("AArch64 storage requires the expected EFI loader")
     if any("," in path for path in (args.disk_image, args.reference_disk)):
         parser.error("boot image path cannot contain a comma")
     reference = argparse.Namespace(arch=args.arch, fault=args.fault, qemu=args.qemu, nm=args.nm,
-                                   disk_image=args.reference_disk, kernel=args.reference_kernel)
+                                   disk_image=args.reference_disk, kernel=args.reference_kernel,
+                                   firmware=args.firmware)
 
-    boot = Path(args.disk_image)
+    boot_image = Path(args.disk_image)
     reference_boot = Path(args.reference_disk)
-    original = boot.read_bytes()
-    reference_original = reference_boot.read_bytes()
+    if args.arch == "aarch64":
+        loader = args.loader.read_bytes()
+        check_gpt_and_loader(boot_image, loader)
+        check_gpt_and_loader(reference_boot, loader)
+    original = image_hash(boot_image)
+    reference_original = image_hash(reference_boot)
     check_reservations(args)
     with TemporaryDirectory(prefix="mini-os-storage-") as tmp:
         root = Path(tmp)
@@ -145,7 +196,10 @@ def main() -> int:
         ]
         for name, options, want in cases:
             check(args, reference, name, options, want)
-        if (boot.read_bytes() != original or reference_boot.read_bytes() != reference_original or
+        if args.arch == "aarch64":
+            check(args, reference, "low ECAM and BAR window", attach(a, "data", 5), expected(images[a]),
+                  ("highmem-ecam=off", "highmem-mmio=off"))
+        if (image_hash(boot_image) != original or image_hash(reference_boot) != reference_original or
                 any(path.read_bytes() != data for path, data in images.items())):
             raise RuntimeError("a storage run modified its boot or data image")
     return 0
@@ -154,6 +208,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RuntimeError, struct.error, subprocess.SubprocessError) as error:
         print(f"portable storage: {error}", file=sys.stderr)
         sys.exit(1)

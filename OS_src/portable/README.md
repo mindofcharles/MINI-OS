@@ -25,12 +25,6 @@ The disk layout uses 512-byte sectors. LBA 0 is the boot sector, LBAs 1–3 are 
 
 The boot-only image uses BIOS reads on the selected PC IDE profile and does not mount DIY-FS or provide runtime storage.
 
-## x86-64 Runtime Storage Probe
-
-`make -f OS_src/portable/Makefile x86_64-storage` builds a separate `build/portable/x86_64/storage.img` with the same BIOS loader. After the kernel checks the memory handoff, it accesses one read-only, modern VirtIO PCI data disk at `00:05.0`. It does not use the BIOS boot drive for data. The probe supports 512-byte logical blocks on the selected QEMU profile and does not mount a filesystem.
-
-`make -f OS_src/portable/Makefile test-storage-qemu` supplies the data disks and compares the bytes read from them, including a request interrupted by an injected I/O error. It checks that a decoy at another slot cannot replace the configured data disk, that unsupported devices are rejected, and that neither boot nor data images are modified.
-
 ## AArch64 UEFI Disk Boot
 
 Build a standalone GPT/FAT32 disk image with Python 3 and LLVM's COFF linker, `lld-link`:
@@ -44,7 +38,16 @@ The raw disk is `build/portable/aarch64/uefi.img`. The run target uses QEMU's `v
 
 Firmware starts `EFI/BOOT/BOOTAA64.EFI` from the EFI system partition. The loader reads `EFI/MINIOS/KERNEL.BIN` from that same volume, checks the AArch64 payload length and CRC-32, and preserves the kernel, device tree and handoff memory using the final EFI memory map. It exits firmware services, switches to the kernel's EL1 MMU-off entry state, and enters the same kernel tested by direct loading. CRC-32 detects accidental corruption; neither Secure Boot nor EFI Runtime Services is implemented.
 
-The 128 MiB setting is the tested EDK II profile, not a minimum requirement for the C kernel. This boot path does not require DIY-FS and does not provide a runtime storage driver.
+The 128 MiB setting is the tested EDK II profile, not a minimum requirement for the C kernel. The boot-only image does not require DIY-FS or provide runtime storage.
+
+## Read-Only Runtime Storage
+
+The optional storage images use the existing BIOS and UEFI loaders. After the kernel validates the memory handoff, the same VirtIO PCI block code reads a separate, modern read-only data disk at `00:05.0`. It does not read the boot drive for data, support writes, or mount a filesystem. The tested device uses 512-byte logical blocks. On AArch64, the kernel validates the PCI windows from the handed-off device tree without using it to expand the usable RAM reported by EFI.
+
+- `make -f OS_src/portable/Makefile x86_64-storage` builds `build/portable/x86_64/storage.img`.
+- `make -f OS_src/portable/Makefile aarch64-uefi-storage` builds `build/portable/aarch64/uefi-storage.img` with the same EFI executable as the boot-only image.
+
+Run `make -f OS_src/portable/Makefile test-storage-qemu` with EDK II available to exercise both profiles. The tests compare whole blocks, verify a partial read followed by a successful read, reject unsupported or missing devices without falling back to a decoy, and check that boot and data images are unchanged. Use `test-storage-pc-qemu` or `test-storage-uefi-qemu` to run only one profile.
 
 ## Direct Load Baseline
 
@@ -71,9 +74,9 @@ Run the host ASan/UBSan suites, the direct-load QEMU baselines, the PC disk boot
 make -f OS_src/portable/Makefile test
 ```
 
-Run just the storage host tests with `make -f OS_src/portable/Makefile test-storage-host`. This compiles the shared code for both kernel targets and runs the memory-backed block and VirtIO device-model tests under ASan and UBSan. Only the optional PC storage image links a runtime disk driver.
+Run just the storage host tests with `make -f OS_src/portable/Makefile test-storage-host`. This compiles the shared code for both kernel targets and runs the memory-backed block, VirtIO device model, and AArch64 device-tree parser tests under ASan and UBSan. The default boot-only images do not link a runtime disk driver.
 
-Run the UEFI disk regression separately with EDK II available:
+Run the UEFI disk-boot regression separately with EDK II available:
 
 ```sh
 make -f OS_src/portable/Makefile test-uefi-qemu

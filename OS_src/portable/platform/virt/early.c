@@ -1,6 +1,9 @@
 #include "aarch64_boot.h"
 #include "boot_sources.h"
 #include "layout.h"
+#ifdef PORTABLE_TEST_STORAGE
+#include "pci.h"
+#endif
 
 /* Fixed early console for the tested virt-11.1 profile, not a board probe. */
 enum {
@@ -102,5 +105,8 @@ _Noreturn void virt_start_handoff(uint64_t physical)
         !boot_usable_ranges(&handoff, &usable) || usable.count == 0) {
         boot_fail("AArch64 DTB input");
     }
+#ifdef PORTABLE_TEST_STORAGE
+    virt_storage_set_dtb(dtb);
+#endif
     kernel_main(&handoff);
 }
